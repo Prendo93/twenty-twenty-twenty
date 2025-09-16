@@ -1,0 +1,350 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>20‑20‑20 Eye Break Notifier</title>
+  <meta name="description" content="Reminds you of the 20‑20‑20 rule: every 20 minutes, look 20 feet away for 20 seconds." />
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='0.9em' font-size='90'>👀</text></svg>">
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-slate-900 text-slate-100 min-h-dvh">
+  <div id="app" class="container mx-auto p-6">
+    <header class="mb-6">
+      <h1 class="text-3xl font-bold tracking-tight">20‑20‑20 Eye Break Notifier</h1>
+      <p class="text-slate-400">Every <strong>20 minutes</strong>, look at something <strong>20 feet</strong> away for <strong>20 seconds</strong>.</p>
+    </header>
+
+    <main class="grid lg:grid-cols-3 gap-6">
+      <section class="lg:col-span-2">
+        <div class="card bg-slate-800/60 border border-slate-700 rounded-2xl p-6">
+          <div class="flex flex-wrap items-end gap-4">
+            <div>
+              <label class="block text-sm text-slate-300 mb-1">Work interval (minutes)</label>
+              <input id="minutesInput" type="number" min="1" max="180" value="20" class="w-36 rounded-xl px-3 py-2 bg-slate-900/60 border border-slate-700" />
+            </div>
+            <div>
+              <label class="block text-sm text-slate-300 mb-1">Break duration (seconds)</label>
+              <input id="breakInput" type="number" min="5" max="300" value="20" class="w-36 rounded-xl px-3 py-2 bg-slate-900/60 border border-slate-700" />
+            </div>
+            <div>
+              <label class="block text-sm text-slate-300 mb-1">Aggression (0=gentle → 5=max)</label>
+              <input id="aggressionInput" type="range" min="0" max="5" value="3" class="w-48" />
+            </div>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-3 mt-5">
+            <button id="startBtn" class="rounded-2xl px-5 py-2.5 font-semibold bg-emerald-500 hover:bg-emerald-400">Start</button>
+            <button id="pauseBtn" class="rounded-2xl px-5 py-2.5 font-semibold bg-amber-500 hover:bg-amber-400 hidden">Pause</button>
+            <button id="resumeBtn" class="rounded-2xl px-5 py-2.5 font-semibold bg-emerald-500 hover:bg-emerald-400 hidden">Resume</button>
+            <button id="resetBtn" class="rounded-2xl px-5 py-2.5 font-semibold bg-slate-700 hover:bg-slate-600">Reset</button>
+            <button id="ackBtn" class="rounded-2xl px-5 py-2.5 font-semibold bg-blue-500 hover:bg-blue-400">I’m Looking Away</button>
+            <button id="testBtn" class="rounded-2xl px-5 py-2.5 font-semibold bg-purple-500 hover:bg-purple-400">Test Notification</button>
+            <label class="inline-flex items-center gap-2 ml-4 select-none">
+              <input id="requireInteraction" type="checkbox" class="scale-110" checked />
+              <span class="text-sm text-slate-300">Notifications stay until dismissed</span>
+            </label>
+          </div>
+
+          <div class="mt-5 p-4 rounded-xl bg-slate-900/60 border border-slate-700">
+            <div class="text-sm text-slate-400">Status</div>
+            <div class="mt-1 flex items-end justify-between">
+              <div>
+                <div class="text-4xl font-bold"><span id="countdown">—:—</span></div>
+                <div class="text-slate-400 text-sm mt-1">
+                  Next break at <span id="nextBreak">—</span>
+                </div>
+              </div>
+              <div class="text-right">
+                <div class="text-slate-300 text-sm">Escalation level: <span id="level">0</span></div>
+                <div class="text-slate-300 text-sm">Sessions today: <span id="sessions">0</span></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <aside>
+        <div class="card bg-slate-800/60 border border-slate-700 rounded-2xl p-6">
+          <h2 class="font-semibold text-lg">How this works</h2>
+          <ul class="list-disc list-inside mt-2 text-slate-300 text-sm space-y-1">
+            <li>Click <strong>Start</strong> once to grant notification & sound permissions.</li>
+            <li>Keep this tab open (you can minimize it). It runs in the background.</li>
+            <li>Every interval, you'll get a desktop notification.</li>
+            <li>If you don’t dismiss it, a gentle chime starts and escalates until you do.</li>
+            <li>Press <strong>I’m Looking Away</strong> to manually acknowledge and start the 20s break countdown.</li>
+            <li>Press <strong>Test Notification</strong> to see if notifications work.</li>
+          </ul>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+
+    // ---- State ----
+    const state = {
+      running: false,
+      paused: false,
+      intervalMin: 20,
+      breakSec: 20,
+      aggression: 3,
+      requireInteraction: true,
+      nextAt: null,
+      tickHandle: null,
+      escalationHandle: null,
+      level: 0,
+      sessionsToday: 0,
+      notification: null,
+      onBreak: false,
+      audio: { ctx: null, gain: null },
+    };
+
+    // read inputs on load
+    function syncFromInputs(){
+      state.intervalMin = Math.max(1, parseInt($("minutesInput").value,10)||20);
+      state.breakSec = Math.max(5, parseInt($("breakInput").value,10)||20);
+      state.aggression = Math.max(0, parseInt($("aggressionInput").value,10)||0);
+      state.requireInteraction = $("requireInteraction").checked;
+    }
+
+    // ---- In‑page banner (fallback + visibility) ----
+    function ensureBanner(){
+      let banner = document.getElementById('notifBanner');
+      if (banner) return banner;
+      banner = document.createElement('div');
+      banner.id = 'notifBanner';
+      banner.style.position = 'fixed';
+      banner.style.top = '16px';
+      banner.style.left = '50%';
+      banner.style.transform = 'translateX(-50%)';
+      banner.style.zIndex = '9999';
+      banner.style.background = 'rgba(15,23,42,0.95)';
+      banner.style.border = '1px solid rgb(51,65,85)';
+      banner.style.borderRadius = '14px';
+      banner.style.padding = '12px 16px';
+      banner.style.display = 'none';
+      banner.style.boxShadow = '0 10px 30px rgba(0,0,0,0.4)';
+      banner.innerHTML = `
+        <div class="flex items-center gap-3">
+          <span class="text-slate-100 font-semibold">20‑20‑20: Time for a break</span>
+          <span id="bannerBody" class="text-slate-300">Look 20+ ft away for <strong>${state.breakSec}s</strong>.</span>
+          <button id="bannerAck" class="ml-3 rounded-xl px-3 py-1.5 bg-emerald-500 hover:bg-emerald-400 text-slate-900 font-semibold">I'm looking now</button>
+          <button id="bannerClose" class="rounded-xl px-2 py-1 bg-slate-700 hover:bg-slate-600 text-slate-100">×</button>
+        </div>`;
+      document.body.appendChild(banner);
+      $("bannerAck").addEventListener('click', () => { acknowledgeBreak(); hideBanner(); });
+      $("bannerClose").addEventListener('click', () => { hideBanner(); });
+      return banner;
+    }
+    function showBanner(text){
+      const b = ensureBanner();
+      $("bannerBody").innerHTML = text;
+      b.style.display = 'block';
+    }
+    function hideBanner(){
+      const b = document.getElementById('notifBanner');
+      if (b) b.style.display = 'none';
+    }
+
+    // ---- Audio ----
+    function initAudio(){
+      if (state.audio.ctx) return;
+      const ctx = new (window.AudioContext || window.webkitAudioContext)();
+      const gain = ctx.createGain();
+      gain.gain.value = 0.0; // muted initially
+      gain.connect(ctx.destination);
+      state.audio.ctx = ctx; state.audio.gain = gain;
+      const osc = ctx.createOscillator();
+      osc.type = 'sine'; osc.frequency.value = 880; // A5
+      osc.connect(gain); osc.start();
+    }
+    function beep(pattern=[200], baseVol=0.03){
+      const { ctx, gain } = state.audio;
+      if (!ctx) return;
+      let t = ctx.currentTime;
+      gain.gain.cancelScheduledValues(t);
+      for (const ms of pattern){
+        const dur = ms/1000;
+        gain.gain.setTargetAtTime(baseVol, t, 0.005);
+        t += dur*0.5;
+        gain.gain.setTargetAtTime(0.0, t, 0.01);
+        t += dur*0.5;
+      }
+    }
+    function playEscalation(level){
+      const vol = Math.min(0.03 + level*0.02, 0.2);
+      const patterns = [[200],[200,200],[200,200,200],[300,100,300,100,300],[500,100,500,100,500],[800,100,800,100,800]];
+      beep(patterns[Math.min(level, patterns.length-1)], vol);
+    }
+
+    // ---- Notifications ----
+    async function ensureNotificationPermission(){
+      if (!('Notification' in window)) return false;
+      if (Notification.permission === 'granted') return true;
+      if (Notification.permission === 'denied') return false;
+      const res = await Notification.requestPermission();
+      return res === 'granted';
+    }
+    function closeNotification(){
+      if (state.notification){ try { state.notification.close(); } catch {} state.notification = null; }
+    }
+    function showBreakNotification(){
+      closeNotification();
+      const body = `Look 20+ feet away for ${state.breakSec} seconds. Click to start the countdown.`;
+      try{
+        const n = new Notification('20‑20‑20: Time for a break', {
+          body,
+          requireInteraction: state.requireInteraction,
+          silent: true,
+        });
+        n.onclick = () => { window.focus(); acknowledgeBreak(); n.close(); };
+        n.onclose = () => { if (state.level > 0) acknowledgeBreak(); };
+        state.notification = n;
+      } catch(e){
+        // If constructing Notification throws (e.g., not permitted), fall back to banner
+        showBanner(body + ' (Banner fallback)');
+      }
+    }
+
+    // ---- Timer ----
+    function scheduleNext(){
+      state.nextAt = Date.now() + state.intervalMin*60*1000;
+    }
+    function formatTime(ms){
+      const total = Math.max(0, Math.floor(ms/1000));
+      const m = String(Math.floor(total/60)).padStart(2,'0');
+      const s = String(total%60).padStart(2,'0');
+      return `${m}:${s}`;
+    }
+    function updateUI(){
+      if (state.nextAt){
+        const remain = Math.max(0, state.nextAt - Date.now());
+        $("countdown").textContent = formatTime(remain);
+        const d = new Date(state.nextAt);
+        $("nextBreak").textContent = d.toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'});
+      }
+      $("level").textContent = state.level;
+    }
+    function tick(){
+      if (!state.running || state.paused) return;
+      const remaining = state.nextAt - Date.now();
+      if (remaining <= 0){ triggerBreakCycle(); }
+      updateUI();
+    }
+
+    function start(){
+      syncFromInputs();
+      initAudio();
+      ensureNotificationPermission(); // fire & forget permission request
+      state.running = true; state.paused = false; state.level = 0;
+      scheduleNext();
+      clearInterval(state.tickHandle);
+      state.tickHandle = setInterval(tick, 250);
+    }
+    function pause(){ state.paused = true; }
+    function resume(){ state.paused = false; }
+    function reset(){
+      state.running = false; state.paused = false; state.level = 0; state.nextAt = null;
+      clearInterval(state.tickHandle); clearTimeout(state.escalationHandle);
+      stopEscalation(); closeNotification(); hideBanner();
+      $("countdown").textContent = '—:—';
+      $("nextBreak").textContent = '—';
+      updateUI();
+    }
+
+    function triggerBreakCycle(){
+      if (state.level !== 0) return;
+      state.level = 1;
+      showBreakNotification();
+      showBanner(`Look 20+ ft away for <strong>${state.breakSec}s</strong>. Click “I'm looking now” to start countdown.`);
+      beginEscalationLoop();
+      updateUI();
+    }
+    function beginEscalationLoop(){
+      stopEscalation();
+      const baseDelay = 6000;
+      const stepDelay = Math.max(2000, 10000 - state.aggression * 1500);
+      function step(){
+        if (state.level === 0) return;
+        playEscalation(state.level);
+        if (state.level < 5 + state.aggression*0.2) state.level = Math.min(6, state.level + 1);
+        state.escalationHandle = setTimeout(step, stepDelay);
+      }
+      state.escalationHandle = setTimeout(step, baseDelay);
+    }
+    function stopEscalation(){
+      clearTimeout(state.escalationHandle);
+      state.escalationHandle = null;
+      if (state.audio.gain){
+        try { state.audio.gain.gain.setTargetAtTime(0.0, state.audio.ctx.currentTime, 0.01); } catch {}
+      }
+    }
+
+    function acknowledgeBreak(){
+      if (state.onBreak) return;
+      state.onBreak = true;
+      stopEscalation(); closeNotification(); hideBanner();
+      state.level = 0;
+      runBreakCountdown().then(() => {
+        scheduleNext();
+        state.onBreak = false;
+      });
+    }
+    function runBreakCountdown(){
+      const end = Date.now() + state.breakSec*1000;
+      const originalTitle = document.title;
+      document.title = `Look away… (${state.breakSec}s)`;
+      showBanner(`Counting down <strong>${state.breakSec}s</strong>… keep looking far away.`);
+      return new Promise((resolve) => {
+        const iv = setInterval(() => {
+          const remain = Math.max(0, end - Date.now());
+          $("countdown").textContent = formatTime(remain);
+          if (remain <= 0){
+            clearInterval(iv);
+            document.title = originalTitle;
+            playEscalation(1);
+            hideBanner();
+            resolve();
+          }
+        }, 200);
+      });
+    }
+
+    // ---- Wire up buttons ----
+    $("startBtn").addEventListener('click', async () => {
+      try { initAudio(); await ensureNotificationPermission(); } catch {}
+      start();
+    });
+    $("pauseBtn").addEventListener('click', () => { pause(); });
+    $("resumeBtn").addEventListener('click', () => { resume(); });
+    $("resetBtn").addEventListener('click', () => { reset(); });
+
+    $("ackBtn").addEventListener('click', () => { acknowledgeBreak(); });
+    $("testBtn").addEventListener('click', async () => {
+      const ok = await ensureNotificationPermission();
+      if (!ok) {
+        showBanner('Notifications are blocked or unavailable. Using in‑page banner fallback.');
+        return;
+      }
+      // Show both the desktop notification and the in‑page banner so you can always see something.
+      showBreakNotification();
+      showBanner('Test: Desktop notification sent. Click “I\'m looking now” to start a 20s countdown.');
+      playEscalation(1);
+    });
+
+    // Inputs
+    $("minutesInput").addEventListener('change', e => { state.intervalMin = Math.max(1, parseInt(e.target.value,10)||20); });
+    $("breakInput").addEventListener('change', e => { state.breakSec = Math.max(5, parseInt(e.target.value,10)||20); });
+    $("aggressionInput").addEventListener('input', e => { state.aggression = Math.max(0, parseInt(e.target.value,10)||0); });
+    $("requireInteraction").addEventListener('change', e => { state.requireInteraction = !!e.target.checked; });
+
+    // Keep AudioContext awake when tab refocused
+    document.addEventListener('visibilitychange', () => {
+      if (!state.audio.ctx) return;
+      if (document.visibilityState === 'visible' && state.audio.ctx.state === 'suspended') state.audio.ctx.resume();
+    });
+  </script>
+</body>
+</html>
